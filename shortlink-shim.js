@@ -39,36 +39,34 @@
         }
     }
 
-    // Mirrors key_from_url() in service.py: pull entry and link id out of the
-    // base64 payload embedded in the share URL.
-    function extractKey(doc) {
+    function decodeDoc(doc) {
         var txt = decodeChunk(doc);
-        if (!txt) return null;
-        var start = txt.indexOf('{');
-        var end = txt.lastIndexOf('}');
-        if (start < 0 || end <= start) return null;
-        try {
-            var payload = JSON.parse(txt.slice(start, end + 1).replace(/\\"/g, '"'));
-            if (payload && payload.entry && payload.link) {
-                return payload.entry + '|' + payload.link;
-            }
-        } catch (e) { /* not this chunk */ }
+        if (txt) return txt;
+        // Old links may carry one stray trailing character in the doc param.
+        if (doc.length > 1) return decodeChunk(doc.slice(0, -1));
         return null;
     }
 
+    // Mirrors key_from_url() in service.py. Two shapes: a normal share link
+    // carries {"entry","link"}, a "quick external link" only the entry id.
     function keyFromUrl(url) {
         if (!url || typeof url !== 'string' || url.indexOf('/sh/') !== -1) return null;
         var m = /[?&]doc=([^&]+)/.exec(url);
         if (!m) return null;
-        var doc = m[1];
-        var direct = extractKey(doc);
-        if (direct) return direct;
-        // Older links pack the payload as <hash>_<base64 json>.
-        for (var i = 0; i < doc.length; i++) {
-            if (doc.charAt(i) !== '_') continue;
-            var key = extractKey(doc.slice(i + 1));
-            if (key) return key;
+        var txt = decodeDoc(m[1]);
+        if (!txt) return null;
+        var start = txt.indexOf('{');
+        var end = txt.lastIndexOf('}');
+        if (start >= 0 && end > start) {
+            try {
+                var payload = JSON.parse(txt.slice(start, end + 1).replace(/\\"/g, '"'));
+                if (payload && payload.entry && payload.link) {
+                    return payload.entry + '|' + payload.link;
+                }
+            } catch (e) { /* fall through */ }
         }
+        var quoted = /"([^"]+)"/.exec(txt);
+        if (quoted) return 'quick|' + quoted[1];
         return null;
     }
 

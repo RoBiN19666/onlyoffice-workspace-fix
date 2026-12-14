@@ -140,26 +140,41 @@ def _b64_to_text(chunk: str):
         return None
 
 
+def _decode_doc(doc: str):
+    """doc holds base64 payload; some old links carry one stray trailing char."""
+    for candidate in (doc, doc[:-1] if len(doc) > 1 else ""):
+        if not candidate:
+            continue
+        txt = _b64_to_text(candidate)
+        if txt:
+            return txt
+    return None
+
+
 def key_from_url(url: str):
-    """Share links carry doc=<hash>_<base64 json>; the json holds entry + link id."""
+    """Extract the link identity from the doc parameter of a share URL.
+
+    Two shapes exist: a normal share link carries {"entry","link"} (entry id +
+    link id), a "quick external link" carries just the entry id as a string.
+    Both are normalized to one key: "<entry>|<link>" or "quick|<entry>".
+    """
     m = re.search(r"[?&]doc=([^&]+)", url or "")
     if not m:
         return None
-    doc = m.group(1)
-    for i in range(len(doc)):
-        txt = _b64_to_text(doc[i:])
-        if not txt:
-            continue
-        txt = txt.strip().strip('"')
-        if not txt.startswith("{"):
-            continue
+    txt = _decode_doc(m.group(1))
+    if not txt:
+        return None
+    start, end = txt.find("{"), txt.rfind("}")
+    if 0 <= start < end:
         try:
-            payload = json.loads(txt.replace('\\"', '"'))
+            payload = json.loads(txt[start:end + 1].replace('\\"', '"'))
         except Exception:
-            continue
-        entry, link = payload.get("entry"), payload.get("link")
-        if entry and link:
-            return "%s|%s" % (entry, link)
+            payload = None
+        if isinstance(payload, dict) and payload.get("entry") and payload.get("link"):
+            return "%s|%s" % (payload["entry"], payload["link"])
+    quoted = re.search(r'"([^"]+)"', txt)
+    if quoted:
+        return "quick|" + quoted.group(1)
     return None
 
 

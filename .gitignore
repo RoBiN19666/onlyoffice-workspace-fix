@@ -1,0 +1,7 @@
+﻿# runtime state
+localized.xsl
+last.xml
+last.html
+*.log
+__pycache__/
+*.pyc

@@ -1,0 +1,119 @@
+/*
+ * XSLTProcessor polyfill for ONLYOFFICE Workspace 12.9
+ *
+ * Chrome removed the native XSLTProcessor (Nov 2026). The Files module calls
+ * `new XSLTProcessor()` and the document list dies with:
+ *     Can't translate xml : ReferenceError: XSLTProcessor is not defined
+ *
+ * This shim restores the API. Transformation itself runs server-side through
+ * /xslt-polyfill/transform (libxslt, the reference XSLT implementation), so the
+ * result is identical to what the browser used to produce natively.
+ *
+ * A synchronous XHR is used on purpose: the portal's caller expects the
+ * fragment synchronously. The request stays on localhost behind nginx and
+ * takes a few milliseconds.
+ */
+(function () {
+    if (typeof window === 'undefined') return;
+    if (window.XSLTProcessor) return; // native support still present
+
+    var ENDPOINT = '/xslt-polyfill/transform';
+
+    function serialize(node) {
+        return new XMLSerializer().serializeToString(node);
+    }
+
+    function transform(source) {
+        var xhr = new XMLHttpRequest();
+        xhr.open('POST', ENDPOINT, false); // synchronous by design
+        xhr.setRequestHeader('Content-Type', 'text/xml; charset=utf-8');
+        try {
+            xhr.send(serialize(source));
+        } catch (e) {
+            throw new Error('transform request failed: ' + e);
+        }
+        if (xhr.status !== 200) {
+            throw new Error('transform failed: HTTP ' + xhr.status + ' ' + (xhr.responseText || ''));
+        }
+        return xhr.responseText;
+    }
+
+    var VOID_TAGS = /^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/i;
+
+    /**
+     * The stylesheet emits XML-flavoured HTML: empty <div/>, <span/>, <a/> and
+     * custom <resource/> placeholders use self-closing syntax. HTML parsers do
+     * not self-close unknown/ordinary elements, so a naive parse nests the rest
+     * of the row inside them and all titles disappear. Expand them to open+close
+     * pairs first, keeping real void elements untouched.
+     */
+    function expandSelfClosing(html) {
+        return html.replace(/<([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)\/>/g, function (match, name, attrs) {
+            if (VOID_TAGS.test(name)) return match;
+            return '<' + name + attrs + '></' + name + '>';
+        });
+    }
+
+    function toFragment(html, ownerDocument) {
+        // The portal mixes li/div/input, so HTML parsing is the right model
+        var parsed = new DOMParser().parseFromString(expandSelfClosing(html), 'text/html');
+        var fragment = ownerDocument.createDocumentFragment();
+        var nodes = parsed.body ? parsed.body.childNodes : [];
+        for (var i = 0; i < nodes.length; i++) {
+            fragment.appendChild(ownerDocument.importNode(nodes[i], true));
+        }
+        return fragment;
+    }
+
+    function XSLTProcessor() {
+        this._stylesheet = null;
+        this._params = {};
+    }
+
+    XSLTProcessor.prototype.importStylesheet = function (doc) {
+        // The portal passes the combined collection.xsl; the server already
+        // has the same stylesheet loaded, so we only keep it for API parity.
+        this._stylesheet = doc;
+    };
+
+    XSLTProcessor.prototype.setParameter = function (ns, name, value) {
+        this._params[(ns || '') + '|' + name] = value;
+    };
+
+    XSLTProcessor.prototype.getParameter = function (ns, name) {
+        return this._params[(ns || '') + '|' + name];
+    };
+
+    XSLTProcessor.prototype.removeParameter = function (ns, name) {
+        delete this._params[(ns || '') + '|' + name];
+    };
+
+    XSLTProcessor.prototype.reset = function () {
+        this._params = {};
+    };
+
+    XSLTProcessor.prototype.transformToFragment = function (source, ownerDocument) {
+        var html;
+        try {
+            html = transform(source);
+        } catch (e) {
+            throw new Error("Can't translate xml : " + e.message);
+        }
+        return toFragment(html, ownerDocument);
+    };
+
+    XSLTProcessor.prototype.transformToDocument = function (source) {
+        var html;
+        try {
+            html = transform(source);
+        } catch (e) {
+            throw new Error("Can't translate xml : " + e.message);
+        }
+        return new DOMParser().parseFromString('<div>' + html + '</div>', 'text/html');
+    };
+
+    window.XSLTProcessor = XSLTProcessor;
+    if (window.console && console.info) {
+        console.info('[xslt-polyfill] XSLTProcessor restored (server-side libxslt)');
+    }
+})();

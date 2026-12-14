@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+#
+# XSLTProcessor polyfill for ONLYOFFICE Workspace.
+# Installs a server-side libxslt transform service and injects a browser shim.
+#
+set -euo pipefail
+
+TPL_SRC="/var/www/onlyoffice/WebStudio/Products/Files/Templates"
+OPT_DIR="/opt/xslt-service"
+STATE_DIR="/var/lib/xslt-service"
+WEB_DIR="/var/www/onlyoffice/xslt-polyfill"
+NGINX_INCLUDE="/etc/nginx/includes/onlyoffice-communityserver-99-polyfill.conf"
+UNIT="/etc/systemd/system/xslt-transform.service"
+SERVICE_USER="www-data"
+SERVICE_PORT="5099"
+
+die() { echo "error: $*" >&2; exit 1; }
+[ "$(id -u)" -eq 0 ] || die "run as root (sudo ./install.sh)"
+[ -d "$TPL_SRC" ] || die "templates not found: $TPL_SRC"
+command -v python3 >/dev/null || die "python3 is required"
+python3 -c "import lxml" 2>/dev/null || die "python3-lxml is required: apt-get install -y python3-lxml"
+nginx -V 2>&1 | grep -q -- "--with-http_sub_module" || die "nginx is built without http_sub_module"
+
+echo "==> installing python service"
+install -d -m 755 "$OPT_DIR" "$WEB_DIR"
+install -d -m 750 -o "$SERVICE_USER" -g "$SERVICE_USER" "$STATE_DIR"
+
+# Vendor templates are copied from the portal itself (not redistributed in git)
+# and stripped of the <register/> directive, which libxslt rejects.
+for f in "$TPL_SRC"/*.xsl; do
+  sed '/<register /d' "$f" > "$OPT_DIR/$(basename "$f")"
+done
+chmod 644 "$OPT_DIR"/*.xsl
+
+install -m 644 "$(dirname "$0")/service.py" "$OPT_DIR/service.py"
+install -m 644 "$(dirname "$0")/xslt-shim.js" "$WEB_DIR/xslt-shim.js"
+
+echo "==> installing systemd unit"
+install -m 644 "$(dirname "$0")/systemd/xslt-transform.service" "$UNIT"
+sed -i "s/__PORT__/$SERVICE_PORT/" "$UNIT"
+systemctl daemon-reload
+systemctl enable xslt-transform >/dev/null 2>&1 || true
+systemctl restart xslt-transform
+
+echo "==> configuring nginx"
+install -m 644 "$(dirname "$0")/nginx/onlyoffice-polyfill.conf" "$NGINX_INCLUDE"
+nginx -t
+systemctl reload nginx
+
+sleep 1
+health="$(curl -sS -m 5 "http://127.0.0.1:$SERVICE_PORT/health" || true)"
+[ "$health" = "ok" ] || die "service did not come up (health='$health')"
+
+cat <<EOF
+
+Installed.
+
+Next step (required once): open the portal -> Documents, press F12, Console, run:
+
+  (function(){
+    var x = new XMLHttpRequest();
+    x.open('GET', ASC.Files.Constants.URL_TEMPLATES_HANDLER, false);
+    x.send();
+    var y = new XMLHttpRequest();
+    y.open('POST', '/xslt-polyfill/save-xsl', false);
+    y.setRequestHeader('Content-Type', 'text/xml');
+    y.send(x.responseText);
+    console.log('save:', y.status, y.responseText);
+  })();
+
+Expected: "save: 200 ok, using /var/lib/xslt-service/localized.xsl"
+Then reload the page with Ctrl+F5.
+
+Rollback: sudo ./uninstall.sh
+EOF

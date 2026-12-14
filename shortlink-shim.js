@@ -26,7 +26,7 @@
 
     var ENDPOINT = '/xslt-polyfill/short-link';
     var POSITIVE_TTL = 10 * 60 * 1000;
-    var NEGATIVE_TTL = 3 * 1000;
+    var NEGATIVE_TTL = 1 * 1000;
     var cache = Object.create(null); // key -> {short, ts}
 
     function decodeChunk(chunk) {

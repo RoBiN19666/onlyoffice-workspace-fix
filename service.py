@@ -213,7 +213,12 @@ def _load_short_links():
 
 def short_index(force=False):
     with _index_lock:
-        if not force and _index["map"] and (time.time() - _index["ts"]) < INDEX_TTL:
+        age = time.time() - _index["ts"]
+        if not force and _index["map"] and age < INDEX_TTL:
+            return _index["map"]
+        # A forced refresh happens at most once per second, so a burst of
+        # lookups for unknown links cannot hammer the database.
+        if force and _index["map"] and age < 1:
             return _index["map"]
         try:
             _index["map"] = _load_short_links()
@@ -251,6 +256,10 @@ class Handler(BaseHTTPRequestHandler):
             url = (parse_qs(parsed.query).get("url") or [""])[0]
             key = key_from_url(url)
             found = short_index().get(key) if key else None
+            if key and not found:
+                # The cached table can be up to INDEX_TTL old. A link shortened a
+                # moment ago is not in it yet, so refresh once and retry.
+                found = short_index(force=True).get(key)
             if found:
                 self._send(200, found.encode("utf-8"), "text/plain; charset=utf-8")
             else:

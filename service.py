@@ -65,7 +65,7 @@ def transform(payload: bytes) -> str:
 
 _index = {"map": {}, "ts": 0.0}
 _index_lock = threading.Lock()
-INDEX_TTL = 300  # seconds
+INDEX_TTL = 60  # seconds
 
 
 def _b64_to_text(chunk: str):
@@ -171,7 +171,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, b"ok", "text/plain; charset=utf-8")
             return
         if parsed.path == "/short-links":
-            self._json(short_index())
+            force = (parse_qs(parsed.query).get("force") or [""])[0] in ("1", "true", "yes")
+            self._json(short_index(force))
             return
         if parsed.path == "/short-link":
             url = (parse_qs(parsed.query).get("url") or [""])[0]

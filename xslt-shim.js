@@ -109,11 +109,8 @@
         } catch (e) {
             throw new Error("Can't translate xml : " + e.message);
         }
-        return new DOMParser().parseFromString('<div>' + html + '</div>', 'text/html');
+        return new DOMParser().parseFromString('<div>' + expandSelfClosing(html) + '</div>', 'text/html');
     };
 
     window.XSLTProcessor = XSLTProcessor;
-    if (window.console && console.info) {
-        console.info('[xslt-polyfill] XSLTProcessor restored (server-side libxslt)');
-    }
 })();

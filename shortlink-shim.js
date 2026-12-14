@@ -72,9 +72,9 @@
         return key ? (map[key] || null) : null;
     }
 
-    function loadMap() {
+    function loadMap(force) {
         var xhr = new XMLHttpRequest();
-        xhr.open('GET', ENDPOINT, true);
+        xhr.open('GET', ENDPOINT + (force ? '?force=1' : ''), true);
         xhr.onload = function () {
             if (xhr.status !== 200) return;
             try {
@@ -86,7 +86,8 @@
     }
 
     function rewrite(obj, depth) {
-        if (!obj || typeof obj !== 'object' || (depth || 0) > 12) return;
+        if (!obj || typeof obj !== 'object' || (depth || 0) > 12) return false;
+        var changed = false;
         for (var key in obj) {
             if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
             var value = obj[key];
@@ -96,12 +97,34 @@
                     var shortUrl = shortFor(normalized);
                     if (shortUrl) {
                         obj[key] = shortUrl;
+                        changed = true;
                     }
                 }
             } else if (value && typeof value === 'object') {
-                rewrite(value, (depth || 0) + 1);
+                if (rewrite(value, (depth || 0) + 1)) changed = true;
             }
         }
+        return changed;
+    }
+
+    var lastSync = 0;
+
+    // The map may be stale (a link was shortened a moment ago, or the server
+    // cache was older than the change). Rather than depend on timers, refresh
+    // synchronously when a payload carries a link we cannot resolve yet.
+    function refreshNow() {
+        var now = Date.now();
+        if (now - lastSync < 2000) return;
+        lastSync = now;
+        try {
+            var xhr = new XMLHttpRequest();
+            xhr.open('GET', ENDPOINT + '?force=1', false);
+            xhr.send(null);
+            if (xhr.status === 200) {
+                var fresh = JSON.parse(xhr.responseText) || {};
+                if (fresh) map = fresh;
+            }
+        } catch (e) { /* keep the old map */ }
     }
 
     function transformText(text) {
@@ -111,8 +134,12 @@
         if (trimmed.charAt(0) !== '{' && trimmed.charAt(0) !== '[') return text;
         try {
             var parsed = JSON.parse(text);
-            rewrite(parsed);
-            return JSON.stringify(parsed);
+            var changed = rewrite(parsed);
+            if (!changed) {
+                refreshNow();
+                changed = rewrite(parsed);
+            }
+            return changed ? JSON.stringify(parsed) : text;
         } catch (e) {
             return text;
         }
@@ -182,11 +209,13 @@
     window.setInterval(loadMap, REFRESH_MS);
 
     // A freshly shortened link must reach the map before the dialog is reopened.
+    // The server caches the index, so ask for a forced rebuild and retry.
     document.addEventListener('click', function (event) {
         var el = event.target;
         while (el && el !== document) {
             if (el.classList && el.classList.contains('link-action-short')) {
-                window.setTimeout(loadMap, 2500);
+                window.setTimeout(function () { loadMap(true); }, 2000);
+                window.setTimeout(function () { loadMap(true); }, 6000);
                 return;
             }
             el = el.parentNode;

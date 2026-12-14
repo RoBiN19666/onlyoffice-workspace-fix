@@ -41,6 +41,11 @@ install -m 644 "$(dirname "$0")/service.py" "$OPT_DIR/service.py"
 install -m 644 "$(dirname "$0")/xslt-shim.js" "$WEB_DIR/xslt-shim.js"
 install -m 644 "$(dirname "$0")/unload-shim.js" "$WEB_DIR/unload-shim.js"
 install -m 644 "$(dirname "$0")/shortlink-shim.js" "$WEB_DIR/shortlink-shim.js"
+# A UTF-8 BOM (Windows editors add one) makes nginx reject the config and can
+# confuse other parsers, so drop it from everything we install.
+for f in "$OPT_DIR/service.py" "$WEB_DIR"/*.js; do
+  sed -i '1s/^\xEF\xBB\xBF//' "$f"
+done
 
 # DB credentials for the short-link index. Parsed from the portal's own
 # connection string so we never ask the admin to retype them.
@@ -69,6 +74,7 @@ fi
 
 echo "==> installing systemd unit"
 install -m 644 "$(dirname "$0")/systemd/xslt-transform.service" "$UNIT"
+sed -i '1s/^\xEF\xBB\xBF//' "$UNIT"
 sed -i "s/__PORT__/$SERVICE_PORT/" "$UNIT"
 systemctl daemon-reload
 systemctl enable xslt-transform >/dev/null 2>&1 || true
@@ -76,6 +82,7 @@ systemctl restart xslt-transform
 
 echo "==> configuring nginx"
 install -m 644 "$(dirname "$0")/nginx/onlyoffice-polyfill.conf" "$NGINX_INCLUDE"
+sed -i '1s/^\xEF\xBB\xBF//' "$NGINX_INCLUDE"
 nginx -t
 systemctl reload nginx
 

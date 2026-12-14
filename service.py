@@ -215,14 +215,6 @@ class Handler(BaseHTTPRequestHandler):
             msg = ("transform error: %s" % exc).encode("utf-8", "replace")
             self._send(500, msg, "text/plain; charset=utf-8")
             return
-        try:  # keep the last exchange for diagnosis
-            if length < 8_000_000:
-                with open("/var/lib/xslt-service/last.xml", "wb") as fh:
-                    fh.write(payload)
-                with open("/var/lib/xslt-service/last.html", "wb") as fh:
-                    fh.write(out)
-        except Exception:
-            pass
         self._send(200, out, "text/html; charset=utf-8")
 
     def log_message(self, fmt, *args):  # keep journald quiet

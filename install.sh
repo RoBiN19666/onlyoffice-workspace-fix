@@ -82,21 +82,10 @@ cat <<EOF
 
 Installed.
 
-Next step (required once): open the portal -> Documents, press F12, Console, run:
+No further steps: the browser shim sends the portal's own localized stylesheet
+with every transform, so there is nothing to fetch or configure by hand.
 
-  (function(){
-    var x = new XMLHttpRequest();
-    x.open('GET', ASC.Files.Constants.URL_TEMPLATES_HANDLER, false);
-    x.send();
-    var y = new XMLHttpRequest();
-    y.open('POST', '/xslt-polyfill/save-xsl', false);
-    y.setRequestHeader('Content-Type', 'text/xml');
-    y.send(x.responseText);
-    console.log('save:', y.status, y.responseText);
-  })();
-
-Expected: "save: 200 ok, using /var/lib/xslt-service/localized.xsl"
-Then reload the page with Ctrl+F5.
+Just reload the portal with Ctrl+F5.
 
 Rollback: sudo ./uninstall.sh
 EOF

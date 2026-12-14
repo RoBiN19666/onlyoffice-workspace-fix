@@ -18,6 +18,7 @@ Two jobs:
    GET /short-link?url=...  is the single-link variant.
 """
 import base64
+import hashlib
 import json
 import os
 import re
@@ -25,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -37,16 +39,28 @@ MAX_BODY = 64 * 1024 * 1024  # folder listings can be big
 
 _state = {"tr": None}
 _lock = threading.Lock()
+_xsl_cache = OrderedDict()  # sha1(stylesheet) -> compiled XSLT
+_xsl_cache_lock = threading.Lock()
+XSL_CACHE_MAX = 8
 
 # ---------------------------------------------------------------- stylesheet
 
 
+def _strip_register(root):
+    """<register .../> is an ONLYOFFICE server-side directive; libxslt rejects it."""
+    for reg in list(root.iter()):
+        if isinstance(reg.tag, str) and reg.tag == "register":
+            reg.getparent().remove(reg)
+
+
+def _compile(data: bytes):
+    root = etree.fromstring(data)
+    _strip_register(root)
+    return etree.XSLT(etree.ElementTree(root))
+
+
 def _load(path):
-    tree = etree.parse(path)
-    # <register .../> is an ONLYOFFICE server-side directive; libxslt rejects it
-    for reg in tree.getroot().findall("register"):
-        tree.getroot().remove(reg)
-    return etree.XSLT(tree)
+    return _compile(etree.tostring(etree.parse(path)))
 
 
 def _rebuild():
@@ -55,9 +69,41 @@ def _rebuild():
     return path
 
 
+def stylesheet_for(xsl_text: str):
+    """Compiled XSLT for a stylesheet sent by the browser, cached by content."""
+    key = hashlib.sha1(xsl_text.encode("utf-8")).hexdigest()
+    with _xsl_cache_lock:
+        found = _xsl_cache.get(key)
+        if found is not None:
+            _xsl_cache.move_to_end(key)
+            return found
+    compiled = _compile(xsl_text.encode("utf-8"))
+    with _xsl_cache_lock:
+        _xsl_cache[key] = compiled
+        while len(_xsl_cache) > XSL_CACHE_MAX:
+            _xsl_cache.popitem(last=False)
+    return compiled
+
+
 def transform(payload: bytes) -> str:
+    # New-style request: {"xsl": "<stylesheet>", "xml": "<document>"}.
+    # The browser fetches the stylesheet from the portal (already localized to
+    # the user's language) and sends it along, so the server needs no copy of
+    # its own and the install has no manual step.
+    if payload.lstrip()[:1] == b"{":
+        try:
+            req = json.loads(payload)
+            xsl_text, xml_text = req.get("xsl"), req.get("xml")
+        except Exception:
+            xsl_text = xml_text = None
+        if xsl_text and xml_text:
+            compiled = stylesheet_for(xsl_text)
+            doc = etree.fromstring(xml_text.encode("utf-8"))
+            with _lock:  # lxml's XSLT object is shared, keep it serialized
+                return str(compiled(doc))
+    # Legacy body: raw XML, transformed with the stylesheet on disk.
     doc = etree.fromstring(payload)
-    with _lock:  # lxml's XSLT object is shared, keep it serialized
+    with _lock:
         return str(_state["tr"](doc))
 
 

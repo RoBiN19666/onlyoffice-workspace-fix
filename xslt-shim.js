@@ -1,4 +1,4 @@
-/*
+﻿/*
  * XSLTProcessor polyfill for ONLYOFFICE Workspace 12.9
  *
  * Chrome removed the native XSLTProcessor (Nov 2026). The Files module calls
@@ -23,12 +23,21 @@
         return new XMLSerializer().serializeToString(node);
     }
 
-    function transform(source) {
+    function transform(source, stylesheet) {
         var xhr = new XMLHttpRequest();
         xhr.open('POST', ENDPOINT, false); // synchronous by design
-        xhr.setRequestHeader('Content-Type', 'text/xml; charset=utf-8');
+        var body = serialize(source);
+        if (stylesheet) {
+            // Send the stylesheet the portal gave us. It is already localized to
+            // the current user's language, so the server needs no copy of its
+            // own and installation has no manual step.
+            xhr.setRequestHeader('Content-Type', 'application/json; charset=utf-8');
+            body = JSON.stringify({ xsl: stylesheet, xml: body });
+        } else {
+            xhr.setRequestHeader('Content-Type', 'text/xml; charset=utf-8');
+        }
         try {
-            xhr.send(serialize(source));
+            xhr.send(body);
         } catch (e) {
             throw new Error('transform request failed: ' + e);
         }
@@ -71,9 +80,14 @@
     }
 
     XSLTProcessor.prototype.importStylesheet = function (doc) {
-        // The portal passes the combined collection.xsl; the server already
-        // has the same stylesheet loaded, so we only keep it for API parity.
-        this._stylesheet = doc;
+        // The portal passes the combined, already-localized collection.xsl.
+        // We forward it to the service with each transform, so no stylesheet
+        // copy has to be placed on the server.
+        try {
+            this._stylesheet = serialize(doc);
+        } catch (e) {
+            this._stylesheet = null;
+        }
     };
 
     XSLTProcessor.prototype.setParameter = function (ns, name, value) {
@@ -95,7 +109,7 @@
     XSLTProcessor.prototype.transformToFragment = function (source, ownerDocument) {
         var html;
         try {
-            html = transform(source);
+            html = transform(source, this._stylesheet);
         } catch (e) {
             throw new Error("Can't translate xml : " + e.message);
         }
@@ -105,7 +119,7 @@
     XSLTProcessor.prototype.transformToDocument = function (source) {
         var html;
         try {
-            html = transform(source);
+            html = transform(source, this._stylesheet);
         } catch (e) {
             throw new Error("Can't translate xml : " + e.message);
         }
@@ -114,3 +128,4 @@
 
     window.XSLTProcessor = XSLTProcessor;
 })();
+

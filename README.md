@@ -86,9 +86,9 @@ sudo ./install.sh
 Список файлов отображается полностью: названия, размеры, даты, «Доступ», «Документов N».
 
 ```bash
-curl -s http://127.0.0.1:5099/health                      # ok
-curl -s http://127.0.0.1:5099/short-links | head -c 120   # JSON-карта ссылок
-curl -sI http://127.0.0.1/xslt-polyfill/xslt-shim.js     # 200
+curl -s http://127.0.0.1:5099/health                          # ok
+curl -s "http://127.0.0.1:5099/short-link?url=<длинный URL>"  # короткая ссылка или 204
+curl -sI http://127.0.0.1/xslt-polyfill/xslt-shim.js         # 200
 ```
 
 Шимы не пишут в консоль при нормальной работе. Единственное сообщение, которое может

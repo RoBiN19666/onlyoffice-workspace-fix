@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env bash
+#!/usr/bin/env bash
 #
 # XSLTProcessor polyfill for ONLYOFFICE Workspace.
 # Installs a server-side libxslt transform service and injects a browser shim.
@@ -35,6 +35,32 @@ chmod 644 "$OPT_DIR"/*.xsl
 install -m 644 "$(dirname "$0")/service.py" "$OPT_DIR/service.py"
 install -m 644 "$(dirname "$0")/xslt-shim.js" "$WEB_DIR/xslt-shim.js"
 install -m 644 "$(dirname "$0")/unload-shim.js" "$WEB_DIR/unload-shim.js"
+install -m 644 "$(dirname "$0")/shortlink-shim.js" "$WEB_DIR/shortlink-shim.js"
+
+# DB credentials for the short-link index. Parsed from the portal's own
+# connection string so we never ask the admin to retype them.
+DB_CONF_SRC="/var/www/onlyoffice/WebStudio/web.connections.config"
+if [ -f "$DB_CONF_SRC" ]; then
+  echo "==> reading portal database credentials"
+  python3 - "$DB_CONF_SRC" "$OPT_DIR/db.json" <<'PY'
+import json, re, sys
+raw = open(sys.argv[1], encoding="utf-8", errors="ignore").read()
+m = re.search(r'connectionString="([^"]+)"', raw)
+if not m:
+    raise SystemExit("connectionString not found")
+parts = dict(kv.split("=", 1) for kv in m.group(1).split(";") if "=" in kv)
+json.dump({
+    "host": parts.get("Server", "127.0.0.1"),
+    "user": parts.get("User ID", "root"),
+    "password": parts.get("Password", ""),
+    "database": parts.get("Database", "onlyoffice"),
+}, open(sys.argv[2], "w"))
+PY
+  chown root:"$SERVICE_USER" "$OPT_DIR/db.json"
+  chmod 640 "$OPT_DIR/db.json"
+else
+  echo "warning: $DB_CONF_SRC not found; short-link shim will run without the map" >&2
+fi
 
 echo "==> installing systemd unit"
 install -m 644 "$(dirname "$0")/systemd/xslt-transform.service" "$UNIT"

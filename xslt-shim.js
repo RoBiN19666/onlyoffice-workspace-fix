@@ -1,4 +1,4 @@
-﻿/*
+/*
  * XSLTProcessor polyfill for ONLYOFFICE Workspace 12.9
  *
  * Chrome removed the native XSLTProcessor (Nov 2026). The Files module calls

@@ -18,8 +18,13 @@ die() { echo "error: $*" >&2; exit 1; }
 [ "$(id -u)" -eq 0 ] || die "run as root (sudo ./install.sh)"
 [ -d "$TPL_SRC" ] || die "templates not found: $TPL_SRC"
 command -v python3 >/dev/null || die "python3 is required"
+python3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)" || die "python3 >= 3.7 is required"
 python3 -c "import lxml" 2>/dev/null || die "python3-lxml is required: apt-get install -y python3-lxml"
+command -v mysql >/dev/null || die "mysql client is required: apt-get install -y mysql-client"
 nginx -V 2>&1 | grep -q -- "--with-http_sub_module" || die "nginx is built without http_sub_module"
+# The fix relies on the portal's own XSLT pipeline; sanity-check that it is there.
+grep -rqa "XSLTProcessor" /var/www/onlyoffice/Data/bundle/files/javascript/ 2>/dev/null \
+  || die "Files module bundle not found or has no XSLTProcessor (unexpected ONLYOFFICE version?)"
 
 echo "==> installing python service"
 install -d -m 755 "$OPT_DIR" "$WEB_DIR"

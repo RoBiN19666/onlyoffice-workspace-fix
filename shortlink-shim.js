@@ -1,16 +1,20 @@
 /*
  * Short share-link memory for ONLYOFFICE Workspace.
  *
- * "РЎРѕРєСЂР°С‚РёС‚СЊ СЃСЃС‹Р»РєСѓ" is a one-shot action: the dialog never stores the choice,
+ * "Сократить ссылку" is a one-shot action: the dialog never stores the choice,
  * so after closing it the link is rebuilt from the file again and copying hands
  * out the long form. The short code itself still exists server-side in the
  * portal's `short_links` table.
  *
- * This shim reuses that table. It downloads a map (entry + link id -> short
- * URL) from the companion service and swaps long links for their short twins in
- * JSON responses, before any portal code reads them. The UI decides whether to
- * show "РЎРѕРєСЂР°С‰РµРЅРЅР°СЏ" by looking at the link value, so rewriting the data makes
+ * The shim asks the companion service about a specific link (one small lookup
+ * per link, cached in the page) and swaps long links for their short twins in
+ * JSON responses before the portal reads them. The UI decides whether to show
+ * "Сокращенная" by looking at the link value, so rewriting the data makes
  * label, link field and clipboard all agree.
+ *
+ * Only per-link lookups are exposed over HTTP: the full table of short links is
+ * never handed to a browser, and a lookup needs the long URL (which already
+ * contains the share token) to return anything.
  *
  * Hooked at the XMLHttpRequest level because the portal does not consistently
  * use jQuery's data converters. If anything fails the dialog behaves as before.
@@ -20,9 +24,10 @@
     if (window.__shortLinkShim) return;
     window.__shortLinkShim = true;
 
-    var ENDPOINT = '/xslt-polyfill/short-links';
-    var REFRESH_MS = 10 * 60 * 1000;
-    var map = Object.create(null);
+    var ENDPOINT = '/xslt-polyfill/short-link';
+    var POSITIVE_TTL = 10 * 60 * 1000;
+    var NEGATIVE_TTL = 3 * 1000;
+    var cache = Object.create(null); // key -> {short, ts}
 
     function decodeChunk(chunk) {
         var s = chunk.replace(/-/g, '+').replace(/_/g, '/');
@@ -67,22 +72,29 @@
         return null;
     }
 
+    // Synchronous lookup with a small per-page cache: the caller expects the
+    // answer right now, and the request stays on localhost.
     function shortFor(url) {
         var key = keyFromUrl(url);
-        return key ? (map[key] || null) : null;
-    }
-
-    function loadMap(force) {
-        var xhr = new XMLHttpRequest();
-        xhr.open('GET', ENDPOINT + (force ? '?force=1' : ''), true);
-        xhr.onload = function () {
-            if (xhr.status !== 200) return;
-            try {
-                map = JSON.parse(xhr.responseText) || {};
-            } catch (e) { /* keep the old map */ }
-        };
-        xhr.onerror = function () { /* silent: stock behaviour remains */ };
-        xhr.send(null);
+        if (!key) return null;
+        var now = Date.now();
+        var hit = cache[key];
+        if (hit) {
+            if (hit.short) return hit.short;
+            if (now - hit.ts < NEGATIVE_TTL) return null;
+        }
+        var result = null;
+        try {
+            var xhr = new XMLHttpRequest();
+            xhr.open('GET', ENDPOINT + '?url=' + encodeURIComponent(url), false);
+            xhr.send(null);
+            if (xhr.status === 200) {
+                var text = (xhr.responseText || '').trim();
+                if (text.indexOf('/sh/') !== -1) result = text;
+            }
+        } catch (e) { /* treat as "not shortened" */ }
+        cache[key] = { short: result, ts: now };
+        return result;
     }
 
     function rewrite(obj, depth) {
@@ -107,26 +119,6 @@
         return changed;
     }
 
-    var lastSync = 0;
-
-    // The map may be stale (a link was shortened a moment ago, or the server
-    // cache was older than the change). Rather than depend on timers, refresh
-    // synchronously when a payload carries a link we cannot resolve yet.
-    function refreshNow() {
-        var now = Date.now();
-        if (now - lastSync < 2000) return;
-        lastSync = now;
-        try {
-            var xhr = new XMLHttpRequest();
-            xhr.open('GET', ENDPOINT + '?force=1', false);
-            xhr.send(null);
-            if (xhr.status === 200) {
-                var fresh = JSON.parse(xhr.responseText) || {};
-                if (fresh) map = fresh;
-            }
-        } catch (e) { /* keep the old map */ }
-    }
-
     function transformText(text) {
         if (typeof text !== 'string') return text;
         if (text.indexOf('doc=') === -1 && text.indexOf('/Products/Files/') === -1) return text;
@@ -134,40 +126,33 @@
         if (trimmed.charAt(0) !== '{' && trimmed.charAt(0) !== '[') return text;
         try {
             var parsed = JSON.parse(text);
-            var changed = rewrite(parsed);
-            if (!changed) {
-                refreshNow();
-                changed = rewrite(parsed);
-            }
-            return changed ? JSON.stringify(parsed) : text;
+            if (!rewrite(parsed)) return text;
+            return JSON.stringify(parsed);
         } catch (e) {
             return text;
         }
     }
 
     // --- XHR-level interception -------------------------------------------
-    // Replace the getter on the prototype: the portal's transport creates
-    // plain XHR objects and reads responseText directly, so an own-property
-    // override on the instance is not guaranteed to be consulted.
+    // Replace the getters on the prototype: the portal's transport creates
+    // plain XHR objects and reads responseText/response directly, so an
+    // own-property override on the instance is not guaranteed to be consulted.
     (function patchXhr() {
         var proto = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
         if (!proto) return;
         var desc = Object.getOwnPropertyDescriptor(proto, 'responseText');
-        if (!desc || !desc.get) {
-            return;
+        if (desc && desc.get) {
+            try {
+                Object.defineProperty(proto, 'responseText', {
+                    configurable: true,
+                    get: function () {
+                        var text = desc.get.call(this);
+                        if (this.readyState !== 4 || typeof text !== 'string') return text;
+                        return transformText(text);
+                    }
+                });
+            } catch (e) { /* leave the native getter in place */ }
         }
-        try {
-            Object.defineProperty(proto, 'responseText', {
-                configurable: true,
-                get: function () {
-                    var text = desc.get.call(this);
-                    if (this.readyState !== 4 || typeof text !== 'string') return text;
-                    return transformText(text);
-                }
-            });
-        } catch (e) {
-        }
-        // Some transports read xhr.response instead of responseText.
         try {
             var descResponse = Object.getOwnPropertyDescriptor(proto, 'response');
             if (descResponse && descResponse.get) {
@@ -184,8 +169,7 @@
                     }
                 });
             }
-        } catch (e) {
-        }
+        } catch (e) { /* ignore */ }
         // jQuery exposes parsed JSON as xhr.responseJSON when responseType is json.
         try {
             var descJson = Object.getOwnPropertyDescriptor(proto, 'responseJSON');
@@ -201,25 +185,18 @@
                     }
                 });
             }
-        } catch (e) {
-        }
+        } catch (e) { /* ignore */ }
     })();
 
-    loadMap();
-    window.setInterval(loadMap, REFRESH_MS);
-
-    // A freshly shortened link must reach the map before the dialog is reopened.
-    // The server caches the index, so ask for a forced rebuild and retry.
+    // A freshly shortened link must not be answered from the negative cache.
     document.addEventListener('click', function (event) {
         var el = event.target;
         while (el && el !== document) {
             if (el.classList && el.classList.contains('link-action-short')) {
-                window.setTimeout(function () { loadMap(true); }, 2000);
-                window.setTimeout(function () { loadMap(true); }, 6000);
+                cache = Object.create(null);
                 return;
             }
             el = el.parentNode;
         }
     }, true);
 })();
-

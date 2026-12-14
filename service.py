@@ -33,15 +33,26 @@ from urllib.parse import urlparse, parse_qs
 from lxml import etree
 
 XSL_PATH = "/opt/xslt-service/collection.xsl"
-LOCALIZED_PATH = "/var/lib/xslt-service/localized.xsl"
 DB_CONFIG = "/opt/xslt-service/db.json"
-MAX_BODY = 64 * 1024 * 1024  # folder listings can be big
+MAX_BODY = 16 * 1024 * 1024  # a folder page is ~100 KB; post it with the stylesheet
 
 _state = {"tr": None}
 _lock = threading.Lock()
 _xsl_cache = OrderedDict()  # sha1(stylesheet) -> compiled XSLT
 _xsl_cache_lock = threading.Lock()
 XSL_CACHE_MAX = 8
+
+# XSLT is fed stylesheets from the network, so no external resources, no entity
+# expansion and no huge-tree parsing: document()/include and DTD bombs are out.
+_XSLT_ACCESS = etree.XSLTAccessControl(
+    read_file=False, write_file=False, create_dir=False,
+    read_network=False, write_network=False,
+)
+
+
+def _parser():
+    return etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
+
 
 # ---------------------------------------------------------------- stylesheet
 
@@ -54,19 +65,24 @@ def _strip_register(root):
 
 
 def _compile(data: bytes):
-    root = etree.fromstring(data)
+    root = etree.fromstring(data, parser=_parser())
+    _strip_register(root)
+    return etree.XSLT(etree.ElementTree(root), access_control=_XSLT_ACCESS)
+
+
+def _load(path):
+    # The on-disk collection.xsl pulls its siblings in via xsl:include, so it
+    # needs a real base URI and read access to that directory. These are our own
+    # trusted files, unlike the stylesheet that arrives over the network.
+    tree = etree.parse(path, parser=_parser())
+    root = tree.getroot()
     _strip_register(root)
     return etree.XSLT(etree.ElementTree(root))
 
 
-def _load(path):
-    return _compile(etree.tostring(etree.parse(path)))
-
-
 def _rebuild():
-    path = LOCALIZED_PATH if os.path.exists(LOCALIZED_PATH) else XSL_PATH
-    _state["tr"] = _load(path)
-    return path
+    _state["tr"] = _load(XSL_PATH)
+    return XSL_PATH
 
 
 def stylesheet_for(xsl_text: str):
@@ -98,11 +114,11 @@ def transform(payload: bytes) -> str:
             xsl_text = xml_text = None
         if xsl_text and xml_text:
             compiled = stylesheet_for(xsl_text)
-            doc = etree.fromstring(xml_text.encode("utf-8"))
+            doc = etree.fromstring(xml_text.encode("utf-8"), parser=_parser())
             with _lock:  # lxml's XSLT object is shared, keep it serialized
                 return str(compiled(doc))
     # Legacy body: raw XML, transformed with the stylesheet on disk.
-    doc = etree.fromstring(payload)
+    doc = etree.fromstring(payload, parser=_parser())
     with _lock:
         return str(_state["tr"](doc))
 
@@ -216,10 +232,6 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/health":
             self._send(200, b"ok", "text/plain; charset=utf-8")
             return
-        if parsed.path == "/short-links":
-            force = (parse_qs(parsed.query).get("force") or [""])[0] in ("1", "true", "yes")
-            self._json(short_index(force))
-            return
         if parsed.path == "/short-link":
             url = (parse_qs(parsed.query).get("url") or [""])[0]
             key = key_from_url(url)
@@ -232,21 +244,6 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, b"not found", "text/plain; charset=utf-8")
 
     def do_POST(self):
-        if self.path == "/save-xsl":
-            length = int(self.headers.get("Content-Length") or 0)
-            if length <= 0 or length > MAX_BODY:
-                self._send(400, b"bad content length", "text/plain; charset=utf-8")
-                return
-            body = self.rfile.read(length)
-            try:
-                with open(LOCALIZED_PATH, "wb") as fh:
-                    fh.write(body)
-                used = _rebuild()
-            except Exception as exc:  # noqa: BLE001
-                self._send(400, ("stylesheet rejected: %s" % exc).encode(), "text/plain; charset=utf-8")
-                return
-            self._send(200, ("ok, using %s" % used).encode(), "text/plain; charset=utf-8")
-            return
         if self.path != "/transform":
             self._send(404, b"not found", "text/plain; charset=utf-8")
             return

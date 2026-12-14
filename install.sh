@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+﻿#!/usr/bin/env bash
 #
 # XSLTProcessor polyfill for ONLYOFFICE Workspace.
 # Installs a server-side libxslt transform service and injects a browser shim.
@@ -34,6 +34,7 @@ chmod 644 "$OPT_DIR"/*.xsl
 
 install -m 644 "$(dirname "$0")/service.py" "$OPT_DIR/service.py"
 install -m 644 "$(dirname "$0")/xslt-shim.js" "$WEB_DIR/xslt-shim.js"
+install -m 644 "$(dirname "$0")/unload-shim.js" "$WEB_DIR/unload-shim.js"
 
 echo "==> installing systemd unit"
 install -m 644 "$(dirname "$0")/systemd/xslt-transform.service" "$UNIT"

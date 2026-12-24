@@ -12,8 +12,8 @@ Two jobs:
 2. GET /short-links
    Map of share links to their already-created short codes, derived from the
    portal's own `short_links` table. The share dialog does not remember that a
-   link was shortened, so the browser shim uses this map to show and copy the
-   short variant again after the dialog is reopened.
+   file or folder link was shortened, so the browser shim uses this map to show
+   and copy the short variant again after the dialog is reopened.
 
    GET /short-link?url=...  is the single-link variant.
 """
@@ -152,13 +152,16 @@ def _decode_doc(doc: str):
 
 
 def key_from_url(url: str):
-    """Extract the link identity from the doc parameter of a share URL.
+    """Extract the link identity from a file or folder share URL.
 
     Two shapes exist: a normal share link carries {"entry","link"} (entry id +
     link id), a "quick external link" carries just the entry id as a string.
     Both are normalized to one key: "<entry>|<link>" or "quick|<entry>".
+
+    A file share uses the ``doc`` query parameter; a folder share uses
+    ``share`` and appends the folder id as a fragment (``#<folderId>``).
     """
-    m = re.search(r"[?&]doc=([^&]+)", url or "")
+    m = re.search(r"[?&](?:doc|share)=([^&#]+)", url or "")
     if not m:
         return None
     txt = _decode_doc(m.group(1))

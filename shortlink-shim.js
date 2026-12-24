@@ -2,9 +2,9 @@
  * Short share-link memory for ONLYOFFICE Workspace.
  *
  * "Сократить ссылку" is a one-shot action: the dialog never stores the choice,
- * so after closing it the link is rebuilt from the file again and copying hands
- * out the long form. The short code itself still exists server-side in the
- * portal's `short_links` table.
+ * so after closing it the link is rebuilt from the file or folder again and
+ * copying hands out the long form. The short code itself still exists
+ * server-side in the portal's `short_links` table.
  *
  * The shim asks the companion service about a specific link (one small lookup
  * per link, cached in the page) and swaps long links for their short twins in
@@ -49,9 +49,10 @@
 
     // Mirrors key_from_url() in service.py. Two shapes: a normal share link
     // carries {"entry","link"}, a "quick external link" only the entry id.
+    // Files use doc=; folders use share= plus a #<folderId> fragment.
     function keyFromUrl(url) {
         if (!url || typeof url !== 'string' || url.indexOf('/sh/') !== -1) return null;
-        var m = /[?&]doc=([^&]+)/.exec(url);
+        var m = /[?&](?:doc|share)=([^&#]+)/.exec(url);
         if (!m) return null;
         var txt = decodeDoc(m[1]);
         if (!txt) return null;
@@ -103,7 +104,8 @@
             var value = obj[key];
             if (typeof value === 'string') {
                 var normalized = value.indexOf('\\/') !== -1 ? value.replace(/\\\//g, '/') : value;
-                if (normalized.indexOf('doc=') !== -1 && normalized.indexOf('/sh/') === -1) {
+                if ((normalized.indexOf('doc=') !== -1 || normalized.indexOf('share=') !== -1)
+                    && normalized.indexOf('/sh/') === -1) {
                     var shortUrl = shortFor(normalized);
                     if (shortUrl) {
                         obj[key] = shortUrl;
@@ -119,7 +121,8 @@
 
     function transformText(text) {
         if (typeof text !== 'string') return text;
-        if (text.indexOf('doc=') === -1 && text.indexOf('/Products/Files/') === -1) return text;
+        if (text.indexOf('doc=') === -1 && text.indexOf('share=') === -1
+            && text.indexOf('/Products/Files/') === -1) return text;
         var trimmed = text.replace(/^\s+/, '');
         if (trimmed.charAt(0) !== '{' && trimmed.charAt(0) !== '[') return text;
         try {

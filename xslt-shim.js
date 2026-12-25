@@ -15,7 +15,30 @@
  */
 (function () {
     if (typeof window === 'undefined') return;
-    if (window.XSLTProcessor) return; // native support still present
+
+    // A constructor may exist but be disabled (Chrome 144 can throw
+    // "Failed to construct 'XSLTProcessor': XSLT is disabled"). Probe a tiny
+    // transformation instead of trusting mere presence.
+    function nativeXslWorks() {
+        try {
+            if (!window.XSLTProcessor) return false;
+            var processor = new window.XSLTProcessor();
+            if (typeof processor.importStylesheet !== 'function' ||
+                typeof processor.transformToFragment !== 'function') return false;
+            var xsl = new DOMParser().parseFromString(
+                '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">' +
+                '<xsl:template match="/"><ok/></xsl:template></xsl:stylesheet>',
+                'text/xml');
+            var source = new DOMParser().parseFromString('<root/>', 'text/xml');
+            processor.importStylesheet(xsl);
+            var fragment = processor.transformToFragment(source, document);
+            return !!(fragment && fragment.firstChild);
+        } catch (e) {
+            return false;
+        }
+    }
+
+    if (nativeXslWorks()) return;
 
     var ENDPOINT = '/xslt-polyfill/transform';
 
@@ -128,4 +151,3 @@
 
     window.XSLTProcessor = XSLTProcessor;
 })();
-

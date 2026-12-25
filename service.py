@@ -1,21 +1,16 @@
 #!/usr/bin/env python3
 """
-Companion service for the ONLYOFFICE Workspace browser shims.
-
-Two jobs:
+Companion service for the ONLYOFFICE Workspace 12.9.0 browser shims.
 
 1. POST /transform
    XSLT rendering for the Files module. Chromium removed XSLTProcessor, so the
    browser cannot transform folder listings anymore; libxslt (the reference
    implementation) does it here instead.
 
-2. GET /short-links
-   Map of share links to their already-created short codes, derived from the
-   portal's own `short_links` table. The share dialog does not remember that a
-   file or folder link was shortened, so the browser shim uses this map to show
-   and copy the short variant again after the dialog is reopened.
-
-   GET /short-link?url=...  is the single-link variant.
+2. GET /short-link?url=...
+   Look up the already-created short code for one share link, using the
+   portal's own `short_links` table. The browser shim uses it to show and copy
+   the short variant again after the share dialog is reopened.
 """
 import base64
 import hashlib
@@ -35,6 +30,8 @@ from lxml import etree
 XSL_PATH = "/opt/xslt-service/collection.xsl"
 DB_CONFIG = "/opt/xslt-service/db.json"
 MAX_BODY = 16 * 1024 * 1024  # a folder page is ~100 KB; post it with the stylesheet
+MAX_OUTPUT = 8 * 1024 * 1024  # bound one transform response
+MYSQL_TIMEOUT = 15
 
 _state = {"tr": None}
 _lock = threading.Lock()
@@ -101,6 +98,12 @@ def stylesheet_for(xsl_text: str):
     return compiled
 
 
+def _bounded_output(out: str) -> str:
+    if len(out) > MAX_OUTPUT:
+        raise ValueError("transform output exceeds %d bytes" % MAX_OUTPUT)
+    return out
+
+
 def transform(payload: bytes) -> str:
     # New-style request: {"xsl": "<stylesheet>", "xml": "<document>"}.
     # The browser fetches the stylesheet from the portal (already localized to
@@ -116,16 +119,16 @@ def transform(payload: bytes) -> str:
             compiled = stylesheet_for(xsl_text)
             doc = etree.fromstring(xml_text.encode("utf-8"), parser=_parser())
             with _lock:  # lxml's XSLT object is shared, keep it serialized
-                return str(compiled(doc))
+                return _bounded_output(str(compiled(doc)))
     # Legacy body: raw XML, transformed with the stylesheet on disk.
     doc = etree.fromstring(payload, parser=_parser())
     with _lock:
-        return str(_state["tr"](doc))
+        return _bounded_output(str(_state["tr"](doc)))
 
 
 # ------------------------------------------------------------- short links
 
-_index = {"map": {}, "ts": 0.0}
+_index = {"map": {}, "ts": 0.0, "last_attempt": 0.0}
 _index_lock = threading.Lock()
 INDEX_TTL = 60  # seconds
 
@@ -196,7 +199,7 @@ def _load_short_links():
         "-N", "-B", cfg["database"],
         "-e", "select short, link from short_links",
     ]
-    out = subprocess.run(cmd, env=env, capture_output=True, timeout=60, check=True).stdout
+    out = subprocess.run(cmd, env=env, capture_output=True, timeout=MYSQL_TIMEOUT, check=True).stdout
     result = {}
     for line in out.decode("utf-8", "ignore").splitlines():
         parts = line.split("\t")
@@ -216,13 +219,15 @@ def _load_short_links():
 
 def short_index(force=False):
     with _index_lock:
-        age = time.time() - _index["ts"]
-        if not force and _index["map"] and age < INDEX_TTL:
+        now = time.time()
+        if not force and _index["map"] and now - _index["ts"] < INDEX_TTL:
             return _index["map"]
-        # A forced refresh happens at most once per second, so a burst of
-        # lookups for unknown links cannot hammer the database.
-        if force and _index["map"] and age < 1:
+        # Never start more than one DB refresh per second, even when the map is
+        # empty because MySQL is unavailable: the browser calls this endpoint
+        # synchronously from an XHR response handler.
+        if now - _index["last_attempt"] < 1:
             return _index["map"]
+        _index["last_attempt"] = now
         try:
             _index["map"] = _load_short_links()
             _index["ts"] = time.time()

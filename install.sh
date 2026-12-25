@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
-# XSLTProcessor polyfill for ONLYOFFICE Workspace.
+# XSLTProcessor polyfill for ONLYOFFICE Workspace 12.9.0.
 # Installs a server-side libxslt transform service and injects a browser shim.
+# ONLYOFFICE 12.9.1 fixed this issue upstream; do not install this layer there.
 #
 set -euo pipefail
 
@@ -21,8 +22,13 @@ command -v python3 >/dev/null || die "python3 is required"
 python3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)" || die "python3 >= 3.7 is required"
 python3 -c "import lxml" 2>/dev/null || die "python3-lxml is required: apt-get install -y python3-lxml"
 command -v mysql >/dev/null || die "mysql client is required: apt-get install -y mysql-client"
+command -v curl >/dev/null || die "curl is required for the service health check: apt-get install -y curl"
 nginx -V 2>&1 | grep -q -- "--with-http_sub_module" || die "nginx is built without http_sub_module"
 # The fix relies on the portal's own XSLT pipeline; sanity-check that it is there.
+FILES_TPL="/var/www/onlyoffice/WebStudio/Products/Files/js/templatemanager.js"
+if [ -f "$FILES_TPL" ] && grep -q 'XPathEvaluator' "$FILES_TPL"; then
+  die "ONLYOFFICE 12.9.1+ already fixes XSLT; this layer is for 12.9.0 only. Use the combined onlyoffice-workspace overlay instead."
+fi
 grep -rqa "XSLTProcessor" /var/www/onlyoffice/Data/bundle/files/javascript/ 2>/dev/null \
   || die "Files module bundle not found or has no XSLTProcessor (unexpected ONLYOFFICE version?)"
 

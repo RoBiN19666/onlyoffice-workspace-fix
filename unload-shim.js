@@ -26,15 +26,15 @@
     var origAdd = proto.addEventListener;
     var origRemove = proto.removeEventListener;
     var wrapped = new WeakMap();   // listener -> pagehide wrapper
-    var fired = new WeakSet();     // guard against double execution
 
     function wrap(listener) {
+        var fired = false;
         return function (event) {
             // bfcache: the page is not being destroyed, keep its state
             if (event && event.persisted) return;
+            if (fired) return;
+            fired = true;
             if (typeof listener === 'function') {
-                if (fired.has(listener)) return;
-                fired.add(listener);
                 try {
                     listener.call(this, event);
                 } catch (e) {
@@ -71,17 +71,46 @@
     };
 
     // window.onunload = fn
+    var existingOnUnload = window.onunload;
+    var current = existingOnUnload;
+    var currentWrapper = null;
     try {
-        var current = window.onunload;
+        // Drop the native unload handler: otherwise it stays registered,
+        // keeps triggering the Permissions-Policy violation, and never
+        // reaches pagehide.
+        window.onunload = null;
+
+        function setOnUnload(fn) {
+            if (currentWrapper) {
+                origRemove.call(window, 'pagehide', currentWrapper);
+                currentWrapper = null;
+            }
+            current = typeof fn === 'function' ? fn : null;
+            if (current) {
+                currentWrapper = wrap(current);
+                origAdd.call(window, 'pagehide', currentWrapper);
+            }
+        }
+
         Object.defineProperty(window, 'onunload', {
             configurable: true,
             get: function () { return current; },
-            set: function (fn) {
-                current = fn;
-                if (typeof fn === 'function') {
-                    window.addEventListener('unload', fn);
-                }
-            }
+            set: setOnUnload
         });
-    } catch (e) { /* non-fatal */ }
+
+        // The Files module assigns winEditor.onunload from the parent window
+        // before the child page has loaded this shim. Redirect that pre-existing
+        // handler too.
+        if (typeof current === 'function') {
+            currentWrapper = wrap(current);
+            origAdd.call(window, 'pagehide', currentWrapper);
+        }
+    } catch (e) {
+        // Restore the original property handler if defining the accessor failed.
+        try {
+            if (typeof existingOnUnload === 'function') {
+                window.onunload = existingOnUnload;
+            }
+        } catch (e2) { /* non-fatal */ }
+    }
 })();

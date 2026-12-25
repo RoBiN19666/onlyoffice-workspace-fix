@@ -1,5 +1,5 @@
 [Unit]
-Description=ONLYOFFICE Workspace XSLT transform service (browser polyfill)
+Description=ONLYOFFICE Workspace 12.9.0 XSLT transform service (browser polyfill)
 After=network.target
 
 [Service]
@@ -13,6 +13,9 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
 ProtectHome=true
+MemoryMax=512M
+CPUQuota=50%
+TasksMax=64
 
 [Install]
 WantedBy=multi-user.target

@@ -24,6 +24,7 @@ python3 -c "import lxml" 2>/dev/null || die "python3-lxml is required: apt-get i
 command -v mysql >/dev/null || die "mysql client is required: apt-get install -y mysql-client"
 command -v curl >/dev/null || die "curl is required for the service health check: apt-get install -y curl"
 nginx -V 2>&1 | grep -q -- "--with-http_sub_module" || die "nginx is built without http_sub_module"
+nginx -V 2>&1 | grep -q -- "--with-http_auth_request_module" || die "nginx is built without http_auth_request_module (needed to protect /transform)"
 # The fix relies on the portal's own XSLT pipeline; sanity-check that it is there.
 FILES_TPL="/var/www/onlyoffice/WebStudio/Products/Files/js/templatemanager.js"
 if [ -f "$FILES_TPL" ] && grep -q 'XPathEvaluator' "$FILES_TPL"; then
